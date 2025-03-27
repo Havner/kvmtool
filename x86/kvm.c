@@ -382,8 +382,10 @@ int kvm__arch_free_firmware(struct kvm *kvm)
 	return 0;
 }
 
-void kvm__arch_read_term(struct kvm *kvm)
+void kvm__arch_read_term(struct kvm *kvm, u32 n)
 {
-	serial8250__update_consoles(kvm);
-	virtio_console__inject_interrupt(kvm);
+	if (n >= 0 && n < 4)
+		serial8250__update_console(kvm, n);
+	else
+		virtio_console__inject_interrupt(kvm, n);
 }

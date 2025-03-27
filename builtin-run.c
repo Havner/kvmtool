@@ -766,15 +766,18 @@ static struct kvm *kvm_cmd_run_init(int argc, const char **argv)
 		kvm->cfg.dev = DEFAULT_KVM_DEV;
 
 	if (!kvm->cfg.console)
-		kvm->cfg.console = DEFAULT_CONSOLE;
+		kvm->cfg.console = "";
 
-	if (!strncmp(kvm->cfg.console, "virtio", 6))
+	if (!strncmp(kvm->cfg.console, "virtio", 6)) {
 		kvm->cfg.active_console  = CONSOLE_VIRTIO;
-	else if (!strncmp(kvm->cfg.console, "serial", 6))
+		set_term_for_kernel_console(CONSOLE_VIRTIO);
+	} else if (!strncmp(kvm->cfg.console, "serial", 6)) {
 		kvm->cfg.active_console  = CONSOLE_8250;
-	else if (!strncmp(kvm->cfg.console, "hv", 2))
+		set_term_for_kernel_console(CONSOLE_8250);
+	} else if (!strncmp(kvm->cfg.console, "hv", 2)) {
 		kvm->cfg.active_console = CONSOLE_HV;
-	else
+		set_term_for_kernel_console(CONSOLE_HV);
+	} else
 		pr_warning("No console!");
 
 	if (!kvm->cfg.host_ip)

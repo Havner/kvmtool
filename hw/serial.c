@@ -238,22 +238,21 @@ static void serial8250__receive(struct kvm *kvm, struct serial8250_device *dev,
 	}
 }
 
-void serial8250__update_consoles(struct kvm *kvm)
+void serial8250__update_console(struct kvm *kvm, u32 n)
 {
-	unsigned int i;
+	if (n >= 4)
+		die("There are ony 4 serial 8250 devices\n");
 
-	for (i = 0; i < ARRAY_SIZE(devices); i++) {
-		struct serial8250_device *dev = &devices[i];
+	struct serial8250_device *dev = &devices[n];
 
-		mutex_lock(&dev->mutex);
+	mutex_lock(&dev->mutex);
 
-		/* Restrict sysrq injection to the first port */
-		serial8250__receive(kvm, dev, i == 0);
+	/* Restrict sysrq injection to the first port */
+	serial8250__receive(kvm, dev, n == 0);
 
-		serial8250_update_irq(kvm, dev);
+	serial8250_update_irq(kvm, dev);
 
-		mutex_unlock(&dev->mutex);
-	}
+	mutex_unlock(&dev->mutex);
 }
 
 void serial8250__inject_sysrq(struct kvm *kvm, char sysrq)

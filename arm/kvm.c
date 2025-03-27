@@ -77,10 +77,12 @@ void kvm__arch_delete_ram(struct kvm *kvm)
 	munmap(kvm->arch.ram_alloc_start, kvm->arch.ram_alloc_size);
 }
 
-void kvm__arch_read_term(struct kvm *kvm)
+void kvm__arch_read_term(struct kvm *kvm, u32 n)
 {
-	serial8250__update_consoles(kvm);
-	virtio_console__inject_interrupt(kvm);
+	if (n >= 0 && n < 4)
+		serial8250__update_console(kvm, n);
+	else
+		virtio_console__inject_interrupt(kvm, n);
 }
 
 void kvm__arch_set_cmdline(char *cmdline, bool video)

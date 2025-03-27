@@ -3,6 +3,7 @@
 #include <poll.h>
 #include <stdbool.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/types.h>
 #include <termios.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include "kvm/util.h"
 #include "kvm/kvm.h"
 #include "kvm/kvm-cpu.h"
+#include "linux/kernel.h"
 
 #define TERM_FD_IN      0
 #define TERM_FD_OUT     1
@@ -24,6 +26,7 @@
 static struct termios	orig_term;
 
 static int term_fds[TERM_MAX_DEVS][2];
+static bool term_initialized[TERM_MAX_DEVS];
 
 static pthread_t term_poll_thread;
 
@@ -104,23 +107,41 @@ bool term_readable(int term)
 
 static void *term_poll_thread_loop(void *param)
 {
-	struct pollfd fds[TERM_MAX_DEVS];
 	struct kvm *kvm = (struct kvm *) param;
-	int i;
+	u32 i;
+	int nfds = 0;
+	fd_set set;
+	FD_ZERO(&set);
 
 	kvm__set_thread_name("term-poll");
 
-	for (i = 0; i < TERM_MAX_DEVS; i++) {
-		fds[i].fd = term_fds[i][TERM_FD_IN];
-		fds[i].events = POLLIN;
-		fds[i].revents = 0;
-	}
+	while (true) {
+		for (i=0; i < TERM_MAX_DEVS; ++i) {
+			int fd = term_fds[i][TERM_FD_IN];
 
-	while (1) {
-		/* Poll with infinite timeout */
-		if(poll(fds, TERM_MAX_DEVS, -1) < 1)
+			if (fd == -1)
+				continue;
+
+			if (!FD_ISSET(fd, &set)) {
+				FD_SET(fd, &set);
+				nfds = max(nfds, fd);
+			}
+		}
+
+		if (select(nfds + 1, &set, NULL, NULL, NULL) < -1)
 			break;
-		kvm__arch_read_term(kvm);
+
+		for (i=0; i < TERM_MAX_DEVS; ++i) {
+			int fd = term_fds[i][TERM_FD_IN];
+
+			if (fd == -1)
+				continue;
+
+			if (FD_ISSET(fd, &set)) {
+				kvm__arch_read_term(kvm, i);
+				FD_CLR(fd, &set);
+			}
+		}
 	}
 
 	die("term_poll_thread_loop: error polling device fds %d\n", errno);
@@ -238,11 +259,16 @@ int term_file_parser(const struct option *opt, const char *arg, int unset)
 	if (!in && !out)
 		die("Terminal has no in or out specified in %s\n", arg);
 
+	term_fds[n][TERM_FD_IN] = -1;
+	term_fds[n][TERM_FD_OUT] = -1;
+
 	if (in)
 		term_open_in_file(n, in);
 
 	if (out)
 		term_open_out_file(n, out);
+
+	term_initialized[n] = true;
 
 	free(in);
 	free(out);
@@ -251,15 +277,46 @@ int term_file_parser(const struct option *opt, const char *arg, int unset)
 	return 0;
 }
 
+void set_term_for_kernel_console(int console) {
+	u32 term = 0;
+
+	switch (console) {
+	case CONSOLE_HV:
+		/* Fallthrough */
+	case CONSOLE_VIRTIO:
+		term = VIRTIO_CONSOLE_TERM;
+		break;
+	case CONSOLE_8250:
+		term = 0;
+		break;
+	}
+
+	term_fds[term][TERM_FD_IN] = STDIN_FILENO;
+	term_fds[term][TERM_FD_OUT] = STDOUT_FILENO;
+	term_initialized[term] = true;
+}
+
 static int term_init(struct kvm *kvm)
 {
 	struct termios term;
 	int i, r;
 
-	for (i = 0; i < TERM_MAX_DEVS; i++)
-		if (term_fds[i][TERM_FD_OUT] == 0) {
-			term_fds[i][TERM_FD_OUT] = STDOUT_FILENO;
+	int dev_null_fd = -1;
+
+	for (i = 0; i < TERM_MAX_DEVS; i++) {
+		if (!term_initialized[i]) {
+
+			if (dev_null_fd == -1) {
+				dev_null_fd = open("/dev/null", O_WRONLY);
+
+				if (dev_null_fd == -1)
+					die("Cannot open /dev/null");
+			}
+
+			term_fds[i][TERM_FD_IN] = -1;
+			term_fds[i][TERM_FD_OUT] = dev_null_fd;
 		}
+	}
 
 	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
 		return 0;

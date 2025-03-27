@@ -22,9 +22,12 @@ void kvm__arch_validate_cfg(struct kvm *kvm)
 {
 }
 
-void kvm__arch_read_term(struct kvm *kvm)
+void kvm__arch_read_term(struct kvm *kvm, u32 n)
 {
-	virtio_console__inject_interrupt(kvm);
+	if (n >= 0 && n < 4)
+		die("Mips doesn't have serial ports for whatever reason.");
+	else
+		virtio_console__inject_interrupt(kvm, n);
 }
 
 void kvm__init_ram(struct kvm *kvm)

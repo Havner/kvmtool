@@ -41,7 +41,6 @@
 #define IS_RX_QUEUE(vq)		(VQ_IN_PORT(vq) == VIRTIO_CONSOLE_RX_QUEUE)
 #define IS_TX_QUEUE(vq)		(VQ_IN_PORT(vq) == VIRTIO_CONSOLE_TX_QUEUE)
 
-#define VIRTIO_CONSOLE_TERM	4
 
 struct virtio_port {
 	char *name;
@@ -67,6 +66,32 @@ static struct con_dev cdev = {
 
 static int compat_id = -1;
 
+static struct virtio_port *get_port(void *dev, u32 vq)
+{
+	if (PORT_NUM_FROM_VQ(vq) >= VIRTIO_CONSOLE_NUM_PORTS + 1)
+		return NULL;
+
+	return &((struct con_dev *) dev)->ports[PORT_NUM_FROM_VQ(vq)];
+}
+
+static u32 term_for_port(struct virtio_port *port)
+{
+	if (port->nr == 0)
+		return VIRTIO_CONSOLE_TERM + 0;
+	else
+		return VIRTIO_CONSOLE_TERM + port->nr - 1;
+}
+
+static struct virtio_port *port_for_term(u32 n)
+{
+	if (n == VIRTIO_CONSOLE_TERM)
+		return &cdev.ports[0];
+	else if (n < VIRTIO_CONSOLE_NUM_PORTS + VIRTIO_CONSOLE_TERM)
+		return &cdev.ports[n + 1 - VIRTIO_CONSOLE_TERM];
+	else
+		return NULL;
+}
+
 /*
  * Interrupts are injected for hvc0 only.
  */
@@ -86,7 +111,7 @@ static void virtio_console__inject_interrupt_callback(struct kvm *kvm, void *par
 
 	if (term_readable(VIRTIO_CONSOLE_TERM) && virt_queue__available(vq)) {
 		head = virt_queue__get_iov(vq, iov, &out, &in, kvm);
-		len = term_getc_iov(kvm, iov, in, VIRTIO_CONSOLE_TERM);
+		len = term_getc_iov(kvm, iov, in, term_for_port(port));
 		virt_queue__set_used_elem(vq, head, len);
 		cdev.vdev.ops->signal_vq(kvm, &cdev.vdev, port->nr * 2 + VIRTIO_CONSOLE_RX_QUEUE);
 	}
@@ -94,15 +119,17 @@ static void virtio_console__inject_interrupt_callback(struct kvm *kvm, void *par
 	mutex_unlock(&cdev.mutex);
 }
 
-void virtio_console__inject_interrupt(struct kvm *kvm)
+void virtio_console__inject_interrupt(struct kvm *kvm, u32 n)
 {
 	/* if (kvm->cfg.active_console != CONSOLE_VIRTIO) */
 	/* 	return; */
 
 	mutex_lock(&cdev.mutex);
 
-	/* TODO: when new FDs appear implement stdin for them as well */
-	struct virtio_port *port = &cdev.ports[0];
+	struct virtio_port *port = port_for_term(n);
+	if (!port)
+		die("virtio console port %d does not exist\n", n);
+
 	if (port->vq_ready)
 		thread_pool__do_job(&port->job[VIRTIO_CONSOLE_RX_QUEUE]);
 
@@ -249,7 +276,7 @@ static void virtio_console_handle_callback(struct kvm *kvm, void *param)
 	while (virt_queue__available(vq)) {
 		head = virt_queue__get_iov(vq, iov, &out, &in, kvm);
 		/* TODO: output different ports to different FDs */
-		len = term_putc_iov(iov, out, VIRTIO_CONSOLE_TERM);
+		len = term_putc_iov(iov, out, term_for_port(port));
 		virt_queue__set_used_elem(vq, head, len);
 	}
 }
@@ -285,14 +312,6 @@ static void notify_status(struct kvm *kvm, void *dev, u32 status)
 	conf->rows = virtio_host_to_guest_u16(cdev->vdev.endian, 24);
 	/* subtract the control port, report number of guest accessible ones */
 	conf->max_nr_ports = virtio_host_to_guest_u32(cdev->vdev.endian, VIRTIO_CONSOLE_NUM_PORTS - 1);
-}
-
-static struct virtio_port *get_port(void *dev, u32 vq)
-{
-	if (PORT_NUM_FROM_VQ(vq) >= VIRTIO_CONSOLE_NUM_PORTS)
-		return NULL;
-
-	return &((struct con_dev *) dev)->ports[PORT_NUM_FROM_VQ(vq)];
 }
 
 static int init_vq(struct kvm *kvm, void *dev, u32 vq)
